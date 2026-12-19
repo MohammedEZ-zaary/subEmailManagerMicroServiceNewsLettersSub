@@ -9,9 +9,12 @@ UNAME=your-username
 PASS=your-password
 PORT=3332
 WORKERTAG=RP1
+FILES_ROOT=C:\path\to\allowed\root
+ABSOLUTE_PATH=C:\Data\AllowedFiles
+PYTHON_EXECUTABLE=python
 ```
 
-`UNAME`, `PASS`, and `WORKERTAG` are required. `PORT` defaults to `3000`. Start the service with:
+`UNAME`, `PASS`, and `WORKERTAG` are required. `PORT` defaults to `3000`. `FILES_ROOT` defaults to the service directory and limits the file APIs to that directory and its descendants. `ABSOLUTE_PATH` provides the default directory for file-reader and file-writer requests. Start the service with:
 
 ```sh
 npm run dev
@@ -19,10 +22,12 @@ npm run dev
 
 The `dev` script restarts the service when files change.
 
+`PYTHON_EXECUTABLE` selects the Python command used by the action-validation and setup-runner endpoints and defaults to `python`.
+
 ## Authentication
 
 `POST /auth` returns a bearer token. All endpoints except `POST /auth` require `Authorization: Bearer <token>`.
-Every JSON response includes the configured `workerTag`.
+Newsletter, authentication, file, status, and demo endpoints include the configured `workerTag`. The integrated setup-runner endpoints return their own job and status fields.
 
 ## API endpoints
 
@@ -281,4 +286,158 @@ Content-Type: application/json
   "workerTag": "RP1"
 }
 ```
+
+### `POST /test-semulate-action`
+
+Compares an action number and name with the menu in `testSemulate/setup_n8.py`. This authenticated endpoint performs validation only; it does not execute the `.pyc` file or run the selected action.
+
+**Request**
+
+```http
+POST http://localhost:3332/test-semulate-action
+Authorization: Bearer returned-bearer-token
+Content-Type: application/json
+```
+
+```json
+{
+  "actionNumber": 1,
+  "actionName": "LOGIN AND WAIT FOR ACTIONS"
+}
+```
+
+The response includes the menu's expected `actionName` and a `matches` boolean. A non-matching name returns `status: "mismatch"`; an out-of-range action number returns `400`.
+
+### `POST /api/run-setup`
+
+Starts `SETUP_N8.pyc` and automatically supplies the selected action and loop count from the interactive prompts. Requires authentication.
+
+**Request**
+
+```http
+POST http://localhost:3332/api/run-setup
+Authorization: Bearer returned-bearer-token
+Content-Type: application/json
+```
+
+```json
+{
+  "action": 100,
+  "actionName": "google art and culture",
+  "requireNameMatch": true,
+  "loops": 3,
+  "closeStdinAfterLoops": true
+}
+```
+
+- `action`: required positive integer.
+- `loops`: required positive integer.
+- `actionName`: optional menu label used to resolve the action number.
+- `requireNameMatch`: when `true`, the menu must contain `actionName` and the resolved action number must match `action`.
+- `closeStdinAfterLoops`: closes the process input after sending the loop count; defaults to `true`.
+- `openTerminal`: set to `true` to open a visible terminal instead of starting a managed background job.
+
+**Success response — `202 Accepted`**
+
+```json
+{
+  "ok": true,
+  "jobId": "6b09eaf2-4bee-4434-bbc7-1bfb3022359e",
+  "status": "running",
+  "resolvedAction": 100,
+  "logFile": "C:\\Users\\ZAARY\\Desktop\\workingOn\\workflowEnv\\workflowEnv\\logs\\6b09eaf2-4bee-4434-bbc7-1bfb3022359e.log",
+  "message": "Both inputs sent; job is now running in the background."
+}
+```
+
+Invalid input returns `400`. Missing `SETUP_N8.pyc` returns `404`. Starting a second active setup job returns `409`. Action-name mismatches can return `409`, and prompt failures can return `504`.
+
+### `GET /api/run-setup/:jobId`
+
+Returns setup-job status, progress log, and the current Chrome process state.
+
+**Request**
+
+```http
+GET http://localhost:3332/api/run-setup/6b09eaf2-4bee-4434-bbc7-1bfb3022359e?tail=100
+Authorization: Bearer returned-bearer-token
+```
+
+The optional `tail` query parameter limits returned log lines from `1` to `1000` and defaults to `100`.
+
+Job statuses include `waiting_for_prompts`, `running`, `waiting_for_chrome_close`, `paused`, `cancelling`, `finished`, `cancelled`, `failed`, and `prompt_timeout`.
+
+### `POST /api/run-setup/:jobId/pause`
+
+Pauses a running setup job on POSIX systems.
+
+```http
+POST http://localhost:3332/api/run-setup/6b09eaf2-4bee-4434-bbc7-1bfb3022359e/pause
+Authorization: Bearer returned-bearer-token
+```
+
+Pause and resume are not supported on Windows and return `501`.
+
+### `POST /api/run-setup/:jobId/resume`
+
+Resumes a paused setup job on POSIX systems.
+
+```http
+POST http://localhost:3332/api/run-setup/6b09eaf2-4bee-4434-bbc7-1bfb3022359e/resume
+Authorization: Bearer returned-bearer-token
+```
+
+### `POST /api/run-setup/:jobId/cancel`
+
+Cancels an active setup job and stops waiting for Chrome to close.
+
+```http
+POST http://localhost:3332/api/run-setup/6b09eaf2-4bee-4434-bbc7-1bfb3022359e/cancel
+Authorization: Bearer returned-bearer-token
+```
+
+Unknown job IDs return `404`. Jobs in a terminal state return `409`.
+
+### `POST /files-Reader`
+
+Reads a result file from the `Tools/Result` directory under the `ABSOLUTE_PATH` directory configured in `.env`. This route requires authentication. The configured directory must be within `FILES_ROOT`.
+
+**Request**
+
+```http
+POST http://localhost:3332/files-Reader
+Authorization: Bearer returned-bearer-token
+Content-Type: application/json
+```
+
+```json
+{
+  "lookingFor": "NotOK"
+}
+```
+
+`lookingFor` must be `BadProxy`, `NotOK`, or `OK`, mapping to `BadProxy.txt`, `NotOk.txt`, and `OK.txt`. Success returns the file contents without modification in `data`.
+
+### `POST /files-Writer`
+
+Replaces the `_MAILS` file under the `ABSOLUTE_PATH` directory configured in `.env`. This route requires authentication. The configured directory must be within `FILES_ROOT`.
+
+**Request**
+
+```http
+POST http://localhost:3332/files-Writer
+Authorization: Bearer returned-bearer-token
+Content-Type: application/json
+```
+
+```json
+{
+  "lookingFor": "mails",
+  "data": {
+    "data": "our data"
+  }
+}
+```
+
+Success returns `{"status":"ok"}`. Invalid input or a file error returns `{"status":"not ok"}` with an HTTP error status.
 # subEmailManagerMicroServiceNewsLettersSub

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SETUP_N8.pyc Job Tester</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        max-width: 820px;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        background: #0f172a;
+        color: #e2e8f0;
+      }
+      .card {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 1rem 1.25rem;
+        margin-bottom: 1rem;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        align-items: end;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        font-size: 0.875rem;
+        color: #cbd5e1;
+      }
+      input[type="number"],
+      input[type="text"] {
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 0.5rem 0.65rem;
+        width: 150px;
+      }
+      input.wide {
+        width: 340px;
+      }
+      button {
+        border: 0;
+        border-radius: 6px;
+        padding: 0.55rem 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+        background: #3b82f6;
+        color: white;
+      }
+      button.secondary { background: #475569; }
+      button.warn { background: #d97706; }
+      button.ok { background: #16a34a; }
+      button.danger { background: #dc2626; }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .meta {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 0.5rem;
+        font-size: 0.875rem;
+        margin-top: 0.75rem;
+      }
+      pre {
+        background: #020617;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 0.85rem;
+        min-height: 260px;
+        max-height: 460px;
+        overflow: auto;
+        font-size: 0.82rem;
+        line-height: 1.45;
+        white-space: pre-wrap;
+      }
+      .checkbox {
+        flex-direction: row;
+        align-items: center;
+        padding-bottom: 0.45rem;
+      }
+      .checkbox input { width: auto; }
+    </style>
+  </head>
+  <body>
+    <h2>SETUP_N8.pyc Job Tester</h2>
+
+    <div class="card">
+      <div class="row">
+        <label>
+          API Base URL
+          <input id="apiUrl" class="wide" type="text" value="http://localhost:3000" />
+        </label>
+        <label>
+          Action
+          <input id="actionInput" type="number" min="0" value="1" />
+        </label>
+        <label>
+          Loops
+          <input id="loopsInput" type="number" min="0" value="5" />
+        </label>
+        <label class="checkbox">
+          <input id="openTerminalInput" type="checkbox" />
+          Open terminal
+        </label>
+        <button id="startBtn" type="button">Start Job</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label>
+          Job ID
+          <input id="jobIdInput" class="wide" type="text" placeholder="UUID appears here" />
+        </label>
+        <button id="statusBtn" class="secondary" type="button">Refresh Status</button>
+        <button id="pauseBtn" class="warn" type="button">Pause</button>
+        <button id="resumeBtn" class="ok" type="button">Resume</button>
+        <button id="cancelBtn" class="danger" type="button">Cancel</button>
+        <label class="checkbox">
+          <input id="autoPollInput" type="checkbox" checked />
+          Auto-poll (2s)
+        </label>
+      </div>
+
+      <div class="meta">
+        <div><strong>Status:</strong> <span id="statusText">idle</span></div>
+        <div><strong>PID:</strong> <span id="pidText">-</span></div>
+        <div><strong>Started:</strong> <span id="startedText">-</span></div>
+        <div><strong>Exit Code:</strong> <span id="exitText">-</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>Live Log Tail</strong>
+      <pre id="logOutput">Ready.</pre>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let pollTimer = null;
+
+      const baseUrl = () => $("apiUrl").value.replace(/\/+$/, "");
+      const currentJobId = () => $("jobIdInput").value.trim();
+
+      function setLog(text) {
+        $("logOutput").textContent = text;
+        $("logOutput").scrollTop = $("logOutput").scrollHeight;
+      }
+
+      function renderJob(job, tail) {
+        if (!job) return;
+        $("statusText").textContent = job.status || "-";
+        $("pidText").textContent = job.pid ?? "-";
+        $("startedText").textContent = job.startedAt || "-";
+        $("exitText").textContent = job.exitCode ?? "-";
+        if (typeof tail === "string") setLog(tail || "(no log output yet)");
+      }
+
+      async function apiPost(path, body) {
+        const res = await fetch(`${baseUrl()}${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        return { status: res.status, data: await res.json() };
+      }
+
+      async function refreshStatus() {
+        const jobId = currentJobId();
+        if (!jobId) return;
+        try {
+          const res = await fetch(`${baseUrl()}/api/run-setup/${encodeURIComponent(jobId)}?tail=200`);
+          const data = await res.json();
+          if (!res.ok) {
+            setLog(`Error (${res.status}): ${JSON.stringify(data, null, 2)}`);
+            return;
+          }
+          renderJob(data.job, data.tail);
+        } catch (err) {
+          setLog(`Fetch error: ${err.message}`);
+        }
+      }
+
+      function syncPolling() {
+        clearInterval(pollTimer);
+        if ($("autoPollInput").checked && currentJobId()) {
+          pollTimer = setInterval(refreshStatus, 2000);
+        }
+      }
+
+      $("startBtn").addEventListener("click", async () => {
+  const payload = {
+    action: Number($("actionInput").value),
+    loops: Number($("loopsInput").value),
+    openTerminal: $("openTerminalInput").checked,
+  };
+
+  setLog("Starting job...");
+  $("exitText").textContent = "-";
+  $("startedText").textContent = "-";
+
+  try {
+    const { status, data } = await apiPost("/api/run-setup", payload);
+    const jobId = data.jobId || data.job_id || data.id;
+
+    if (jobId) {
+      $("jobIdInput").value = jobId;
+      $("jobIdInput").dispatchEvent(new Event("change")); // Triggers syncPolling()
+      localStorage.setItem("lastJobId", jobId);
+      $("statusText").textContent = data.status || "waiting_for_prompts";
+      setTimeout(refreshStatus, 500);
+    } else {
+      setLog(`Response (${status}):\n${JSON.stringify(data, null, 2)}`);
+    }
+  } catch (err) {
+    setLog(`Start failed: ${err.message}`);
+  }
+})
+
+      $("statusBtn").addEventListener("click", refreshStatus);
+      $("autoPollInput").addEventListener("change", syncPolling);
+      $("jobIdInput").addEventListener("change", syncPolling);
+
+      for (const [btnId, action] of [
+        ["pauseBtn", "pause"],
+        ["resumeBtn", "resume"],
+        ["cancelBtn", "cancel"],
+      ]) {
+        $(btnId).addEventListener("click", async () => {
+          const jobId = currentJobId();
+          if (!jobId) return alert("Enter a Job ID first.");
+          const { status, data } = await apiPost(`/api/run-setup/${encodeURIComponent(jobId)}/${action}`);
+          if (data.job) renderJob(data.job);
+          setLog(`[${action.toUpperCase()} -> ${status}]\n${JSON.stringify(data, null, 2)}\n\n` + $("logOutput").textContent);
+        });
+      }
+    </script>
+  </body>
+</html>

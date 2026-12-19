@@ -1,18 +1,28 @@
 require("dotenv").config();
 const express = require("express");
+const cors = require("cors");
 const crypto = require("crypto");
 const fsSync = require("fs");
 const fs = require("fs").promises;
 const path = require("path");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
 
 const {startSubNewsLetterSubscription , NEWSLETTERS} = require("./sublistnewsletters/startSubNewsLetterSubscription");
+const actionRunnerRouter = require("./actionRunner");
 
 const app = express();
+app.use(cors());
 app.use(express.json());
+const execFileAsync = promisify(execFile);
 
 const { UNAME, PASS,WORKERTAG, PORT = 3000 } = process.env;
 const EMAILS_FILE = path.join(__dirname, "sublistnewsletters", "emails.txt");
 const JOB_HISTORY_FILE = path.join(__dirname, "sublistnewsletters", "newsletterJobLog.json");
+const FILES_ROOT = path.resolve(process.env.FILES_ROOT || __dirname);
+const DEFAULT_ABSOLUTE_PATH = process.env.ABSOLUTE_PATH || null;
+const PYTHON_EXECUTABLE = process.env.PYTHON_EXECUTABLE || "python";
+const ACTION_VALIDATOR_FILE = path.join(__dirname, "testSemulate", "setup_n8.py");
 const MAX_JOB_HISTORY = 100;
 
 if (!UNAME || !PASS || !WORKERTAG) {
@@ -35,6 +45,58 @@ function safeEqual(a, b) {
 
 function sendJson(res, status, body) {
   return res.status(status).json({ ...body, workerTag: WORKERTAG });
+}
+
+function filesRequestError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function isPathWithin(root, target) {
+  const relativePath = path.relative(root, target);
+  return (
+    relativePath === "" ||
+    (relativePath !== ".." &&
+      !relativePath.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relativePath))
+  );
+}
+
+async function resolveFilesDirectory(absolutePath) {
+  if (typeof absolutePath !== "string" || !path.isAbsolute(absolutePath)) {
+    throw filesRequestError(400, "absolutePath must be an absolute directory path");
+  }
+
+  const [allowedRoot, requestedDirectory] = await Promise.all([
+    fs.realpath(FILES_ROOT),
+    fs.realpath(path.resolve(absolutePath)),
+  ]);
+  if (!isPathWithin(allowedRoot, requestedDirectory)) {
+    throw filesRequestError(403, "absolutePath is outside the configured FILES_ROOT");
+  }
+
+  const stats = await fs.stat(requestedDirectory);
+  if (!stats.isDirectory()) {
+    throw filesRequestError(400, "absolutePath must point to a directory");
+  }
+
+  return requestedDirectory;
+}
+
+async function resolveContainedFile(directory, ...segments) {
+  const requestedFile = path.resolve(directory, ...segments);
+  if (!isPathWithin(directory, requestedFile)) {
+    throw filesRequestError(403, "Requested file is outside absolutePath");
+  }
+
+  const actualFile = await fs.realpath(requestedFile);
+  if (!isPathWithin(directory, actualFile)) {
+    throw filesRequestError(403, "Requested file resolves outside absolutePath");
+  }
+  const stats = await fs.stat(actualFile);
+  if (!stats.isFile()) {
+    throw filesRequestError(400, "Requested path is not a file");
+  }
+  return actualFile;
 }
 
 function readJobHistory() {
@@ -160,6 +222,141 @@ app.post("/auth", (req, res) => {
 // ---------- Protected APIs (add yours below) ----------
 app.get("/status", requireAuth, (req, res) => {
   sendJson(res, 200, { status: "running", time: new Date().toISOString() });
+});
+
+app.post("/test-semulate-action", requireAuth, async (req, res) => {
+  const body = req.body || {};
+  const actionNumber = body.actionNumber ?? body["action number"];
+  const actionName =
+    body.actionName ?? body.nameOfAction ?? body["name of action"];
+  if (!Number.isSafeInteger(actionNumber) || actionNumber < 1) {
+    return sendJson(res, 400, { error: "actionNumber must be a positive integer" });
+  }
+  if (
+    typeof actionName !== "string" ||
+    !actionName.trim() ||
+    actionName.length > 512 ||
+    /[\r\n\0]/.test(actionName)
+  ) {
+    return sendJson(res, 400, { error: "nameOfAction must be a non-empty action name" });
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      PYTHON_EXECUTABLE,
+      [
+        ACTION_VALIDATOR_FILE,
+        "--validate-action",
+        "--action-number",
+        String(actionNumber),
+        `--action-name=${actionName}`,
+      ],
+      { timeout: 5000, maxBuffer: 16 * 1024, windowsHide: true, encoding: "utf8" }
+    );
+    const result = JSON.parse(stdout);
+    if (!result.valid) {
+      return sendJson(res, 400, { ...result, providedActionName: actionName.trim() });
+    }
+    return sendJson(res, 200, {
+      ...result,
+      providedActionName: actionName.trim(),
+      status: result.matches ? "matched" : "mismatch",
+    });
+  } catch (error) {
+    console.error("Failed to validate simulated action:", error);
+    return sendJson(res, 500, { error: "Failed to validate action against the action list" });
+  }
+});
+
+app.post("/files-Reader", requireAuth, async (req, res) => {
+  const body = req.body || {};
+  const absolutePath =
+    body.absolutePath ?? body["absolute path"] ?? DEFAULT_ABSOLUTE_PATH;
+  const lookingFor = body.lookingFor ?? body["looking For"];
+  const resultFiles = {
+    BadProxy: "BadProxy.txt",
+    NotOK: "NotOk.txt",
+    OK: "OK.txt",
+  };
+  if (!Object.prototype.hasOwnProperty.call(resultFiles, lookingFor)) {
+    return sendJson(res, 400, {
+      error: "lookingFor must be BadProxy, NotOK, or OK",
+    });
+  }
+
+  try {
+    const directory = await resolveFilesDirectory(absolutePath);
+    const filePath = await resolveContainedFile(
+      directory,
+      "Tools",
+      "Result",
+      resultFiles[lookingFor]
+    );
+    const data = await fs.readFile(filePath, "utf8");
+    return sendJson(res, 200, { data });
+  } catch (error) {
+    const statusCode =
+      error.statusCode || (error.code === "ENOENT" ? 404 : 500);
+    if (statusCode === 500) {
+      console.error("Failed to read requested result file:", error);
+    }
+    return sendJson(res, statusCode, {
+      error: statusCode === 404 ? "Requested result file not found" : error.message,
+    });
+  }
+});
+
+app.post("/files-Writer", requireAuth, async (req, res) => {
+  const body = req.body || {};
+  const absolutePath =
+    body.absolutePath ?? body["absolute path"] ?? DEFAULT_ABSOLUTE_PATH;
+  const lookingFor = body.lookingFor ?? body["looking For"];
+  const { data } = body;
+  const content =
+    typeof data === "string"
+      ? data
+      : data && typeof data === "object" && !Array.isArray(data)
+        ? data.data
+        : undefined;
+  if (typeof lookingFor !== "string" || lookingFor.toLowerCase() !== "mails") {
+    return sendJson(res, 400, { status: "not ok", error: "lookingFor must be mails" });
+  }
+  if (typeof content !== "string") {
+    return sendJson(res, 400, {
+      status: "not ok",
+      error: "data must contain a string",
+    });
+  }
+
+  try {
+    const directory = await resolveFilesDirectory(absolutePath);
+    const filePath = path.join(directory, "_MAILS");
+    let existingFile;
+    try {
+      existingFile = await fs.lstat(filePath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (existingFile && (existingFile.isSymbolicLink() || !existingFile.isFile())) {
+      return sendJson(res, 400, {
+        status: "not ok",
+        error: "_MAILS must be a regular file",
+      });
+    }
+
+    await fs.writeFile(filePath, content, "utf8");
+    return sendJson(res, 200, { status: "ok" });
+  } catch (error) {
+    const statusCode =
+      error.statusCode || (error.code === "ENOENT" ? 404 : 500);
+    if (statusCode === 500) {
+      console.error("Failed to write _MAILS file:", error);
+    }
+    return sendJson(res, statusCode, {
+      status: "not ok",
+      error: statusCode === 404 ? "Directory not found" : error.message,
+    });
+  }
 });
 
 app.get("/newsletter-results", requireAuth, (req, res) => {
@@ -432,6 +629,8 @@ app.post("/run", requireAuth, (req, res) => {
   const { task } = req.body || {};
   sendJson(res, 200, { message: `Task received: ${task || "none"}` });
 });
+
+app.use(requireAuth, actionRunnerRouter);
 
 app.listen(PORT, () => {
   console.log(`emailManagerRemoteRunnerService running on port ${PORT}`);

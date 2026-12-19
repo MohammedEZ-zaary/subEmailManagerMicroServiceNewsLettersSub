@@ -20,7 +20,8 @@
 /sublistnewsletters/screenShots/
 /sublistnewsletters/last-run-*.html
 /sublistnewsletters/screenShots/last-run-*.html
-
+/logs
+/.vscode
 # Local installer and scratch files.
 **/*.msi
 /tt
