@@ -47,8 +47,7 @@ const NEWSLETTERS = [
   { name: "Axios Pro Rata", run: (email, slot) => runAxiosSubscription(email, slot) },
   {
     name: "Chris Guillebeau",
-    browser: false, // API only, does not open Chrome
-    run: (email) => runConvertKitSubscription(email, getRandomItem(firstNames)), // no slot
+    run: (email, slot) => runConvertKitSubscription(email, slot),
   },
   { name: "Sunday Brain Food", run: (email, slot) => runBrainFoodSubscription(email, slot) },
   { name: "ISEAL Alliance", run: (email, slot) => runIsealSubscription(email, slot) },
