@@ -1,0 +1,26 @@
+# Local environment secrets; keep the shareable template.
+.env
+.env.*
+!.env.example
+
+# Dependencies and local build output.
+/node_modules/
+/responseForUI
+
+# Browser sessions and cookie files.
+**/ChromProfiles/
+**/allCookies/
+**/*[Cc]ookie*
+**/*COOKIE*
+
+# Local newsletter data and generated captures.
+/sublistnewsletters/emails.txt
+/sublistnewsletters/newsletterJobLog.json
+/sublistnewsletters/subResults/
+/sublistnewsletters/screenShots/
+/sublistnewsletters/last-run-*.html
+/sublistnewsletters/screenShots/last-run-*.html
+
+# Local installer and scratch files.
+**/*.msi
+/tt
