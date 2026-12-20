@@ -6,6 +6,7 @@
 # Dependencies and local build output.
 /node_modules/
 /responseForUI
+/tt
 
 # Browser sessions and cookie files.
 **/ChromProfiles/
