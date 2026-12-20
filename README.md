@@ -14,7 +14,7 @@ ABSOLUTE_PATH=C:\Data\AllowedFiles
 PYTHON_EXECUTABLE=python
 ```
 
-`UNAME`, `PASS`, and `WORKERTAG` are required. `PORT` defaults to `3000`. `FILES_ROOT` defaults to the service directory and limits the file APIs to that directory and its descendants. `ABSOLUTE_PATH` provides the default directory for file-reader and file-writer requests. Start the service with:
+`UNAME`, `PASS`, and `WORKERTAG` are required. `PORT` defaults to `3000`. `FILES_ROOT` defaults to the service directory and limits the file APIs to that directory and its descendants. `ABSOLUTE_PATH` provides the default directory for file-reader, file-writer, and spam-sort requests. Start the service with:
 
 ```sh
 npm run dev
@@ -366,6 +366,45 @@ Authorization: Bearer returned-bearer-token
 The optional `tail` query parameter limits returned log lines from `1` to `1000` and defaults to `100`.
 
 Job statuses include `waiting_for_prompts`, `running`, `waiting_for_chrome_close`, `paused`, `cancelling`, `finished`, `cancelled`, `failed`, and `prompt_timeout`.
+
+### `POST /api/sort-spam`
+
+Reads `INBOX_SPAM_COUNT.txt` from the directory configured by `ABSOLUTE_PATH`, sorts records by spam count (highest first), saves the JSON result to `INBOX_SPAM_COUNT_OUTPUT.txt`, and returns the records. Requires authentication.
+
+Each non-empty input line must contain a `Spam` count to be included. `Inbox` and an email address are also extracted when present; otherwise, their values are `null`.
+
+**Example input** (`INBOX_SPAM_COUNT.txt`)
+
+```text
+Spam: 12, Inbox: 345, person@example.com
+Spam: 1,200, Inbox: 9, other@example.com
+```
+
+**Request**
+
+```http
+POST http://localhost:3332/api/sort-spam
+Authorization: Bearer returned-bearer-token
+```
+
+**Success response — `200 OK`**
+
+```json
+[
+  {
+    "spam": 1200,
+    "inbox": 9,
+    "email": "other@example.com"
+  },
+  {
+    "spam": 12,
+    "inbox": 345,
+    "email": "person@example.com"
+  }
+]
+```
+
+File read or write errors return `500` with an error message.
 
 ### `POST /api/run-setup/:jobId/pause`
 

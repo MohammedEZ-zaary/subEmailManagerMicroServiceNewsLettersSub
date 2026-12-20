@@ -10,6 +10,7 @@ const scriptPath = path.join(scriptDir, "SETUP_N8.pyc");
 const logsDir = path.join(__dirname, "logs");
 const pythonExecutable =
   process.env.PYTHON_EXECUTABLE || (process.platform === "win32" ? "python" : "python3");
+const absolutePath = path.resolve(process.env.ABSOLUTE_PATH || __dirname);
 
 const PROMPT_TIMEOUT_MS = 25_000;
 const CHROME_POLL_INTERVAL_MS = 2_000;
@@ -25,6 +26,40 @@ const ACTIVE_STATUSES = new Set([
 fs.mkdirSync(logsDir, { recursive: true });
 
 const jobs = new Map();
+
+function sortSpamCounts(
+  inputFile = "INBOX_SPAM_COUNT.txt",
+  outputFile = "INBOX_SPAM_COUNT_OUTPUT.txt"
+) {
+  const absoluteInputFile = path.resolve(absolutePath, inputFile);
+  const absoluteOutputFile = path.resolve(absolutePath, outputFile);
+  const spamPattern = /\bSpam\s*[:=]?\s*([\d,]+)/i;
+  const inboxPattern = /\bInbox\s*[:=]?\s*([\d,]+)/i;
+  const emailPattern = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+  const lines = fs.readFileSync(absoluteInputFile, "utf-8").split(/\r?\n/);
+  const entries = [];
+
+  for (const rawLine of lines) {
+    if (!rawLine.trim()) continue;
+
+    const spamMatch = spamPattern.exec(rawLine);
+    if (!spamMatch) continue;
+
+    const inboxMatch = inboxPattern.exec(rawLine);
+    const emailMatch = emailPattern.exec(rawLine);
+    entries.push({
+      spam: Number.parseInt(spamMatch[1].replace(/,/g, ""), 10),
+      inbox: inboxMatch
+        ? Number.parseInt(inboxMatch[1].replace(/,/g, ""), 10)
+        : null,
+      email: emailMatch ? emailMatch[0] : null,
+    });
+  }
+
+  entries.sort((a, b) => b.spam - a.spam);
+  fs.writeFileSync(absoluteOutputFile, `${JSON.stringify(entries, null, 2)}\n`, "utf-8");
+  return entries;
+}
 
 function logPy(jobId, tag, text) {
   const ts = new Date().toISOString().split("T")[1].slice(0, -1);
@@ -262,6 +297,15 @@ function getJobSummary(job) {
     logFile: job.logFile,
   };
 }
+
+router.post("/api/sort-spam", (req, res) => {
+  try {
+    return res.json(sortSpamCounts());
+  } catch (error) {
+    console.error("Failed to sort spam counts:", error);
+    return res.status(500).json({ error: "Failed to sort spam counts." });
+  }
+});
 
 router.post("/api/run-setup", (req, res) => {
   const {
